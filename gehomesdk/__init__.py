@@ -1,12 +1,17 @@
 """GE Home SDK"""
 
-__version__ = "2026.12.0"
+__version__ = "2026.12.0+fp.1"
 
 
 from .clients import *
 from .erd import *
 from .exception import *
 from .ge_appliance import GeAppliance as GeAppliance
+from .dishdrawer import (
+    DishDrawerModifier as DishDrawerModifier,
+    DishDrawerProgram as DishDrawerProgram,
+    DishDrawerUpperController as DishDrawerUpperController,
+)
 from .redact import (
     REDACTED as REDACTED,
     UrlRedactingFilter as UrlRedactingFilter,

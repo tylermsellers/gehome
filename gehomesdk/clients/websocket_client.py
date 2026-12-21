@@ -3,6 +3,7 @@ import contextlib
 import json
 import logging
 import ssl
+from uuid import uuid4
 
 from aiohttp import ClientError, ClientTimeout
 from websockets.asyncio.client import ClientConnection, connect
@@ -107,6 +108,7 @@ class GeWebsocketClient(GeBaseClient):
         self._endpoint: str | None = None
         self._socket: ClientConnection | None = None
         self._pending_erds: dict[tuple[str, str], str]  = {}
+        self._correlated_requests: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._keepalive_timeout: int | None = keepalive
         self._keepalive_fut: asyncio.Future | None = None
         self._list_frequency: int | None = list_frequency
@@ -313,6 +315,23 @@ class GeWebsocketClient(GeBaseClient):
             f"{appliance.mac_addr}-{ALL_ERD}",
         )
 
+    async def async_erd_request(
+        self, method: str, path: str, body: dict[str, Any] | None = None,
+        *, timeout: float = 10,
+    ) -> dict[str, Any]:
+        """Send an ERD request and await its matching response, not the cache."""
+        if not self.available:
+            raise ConnectionError("SmartHQ websocket is not connected")
+        request_id = f"erdRequest-{uuid4().hex}"
+        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._correlated_requests[request_id] = future
+        try:
+            async with asyncio.timeout(timeout):
+                await self._send_api_request(method, path, request_id, body)
+                return await future
+        finally:
+            self._correlated_requests.pop(request_id, None)
+
     async def async_request_message(self, appliance: GeAppliance) -> None:
         """Request an appliance get notification history"""
         _LOGGER.debug(
@@ -394,6 +413,20 @@ class GeWebsocketClient(GeBaseClient):
         except KeyError:
             if _LOGGER.isEnabledFor(logging.DEBUG):
                 _LOGGER.debug("Could not get message kind, skipping message: %s", redact_payload(message_dict))
+            return
+
+        request_id = message_dict.get("id")
+        future = self._correlated_requests.get(request_id) if isinstance(request_id, str) else None
+        if kind.lower() == "websocket#api" and future is not None:
+            if not future.done():
+                if not message_dict.get("success", True) or message_dict.get("code", 200) != 200:
+                    future.set_exception(GeRequestError(
+                        "ERD request failed", message_dict.get("code"), message_dict.get("reason")
+                    ))
+                else:
+                    future.set_result(message_dict)
+            if message_dict.get("code") in (401, 403) or message_dict.get("reason") == "Access token expired":
+                raise GeNeedsReauthenticationError
             return
 
         #if we have a response that indicates success, check it

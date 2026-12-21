@@ -306,6 +306,13 @@ class GeBaseClient(metaclass=abc.ABCMeta):
         """Request the appliance send a full state update"""
         pass
 
+    async def async_erd_request(
+        self, method: str, path: str, body: dict[str, Any] | None = None,
+        *, timeout: float = 10,
+    ) -> dict[str, Any]:
+        """Send an ERD request and wait for its correlated response."""
+        raise NotImplementedError("Correlated ERD requests are not supported by this client")
+
     async def async_request_features(self, appliance: GeAppliance) -> None:
         """Request the appliance send a features state update"""
         pass
