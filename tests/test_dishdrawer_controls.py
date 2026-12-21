@@ -41,10 +41,9 @@ def _controller(drawer: DishDrawer):
     return controller, client, state
 
 
-@pytest.mark.parametrize("drawer", list(DishDrawer))
-def test_apply_writes_in_order_and_preserves_unrelated_bits(drawer):
+def test_apply_writes_in_order_and_preserves_unrelated_bits():
     async def run():
-        ctrl, client, state = _controller(drawer)
+        ctrl, client, state = _controller(DishDrawer.UPPER)
         await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
         calls = client.async_erd_request.await_args_list
         assert [call.args[2]["erd"] for call in calls] == [
@@ -55,9 +54,19 @@ def test_apply_writes_in_order_and_preserves_unrelated_bits(drawer):
     asyncio.run(run())
 
 
+def test_lower_drawer_never_sends_or_reads_before_verification():
+    async def run():
+        ctrl, client, _ = _controller(DishDrawer.LOWER)
+        with pytest.raises(NotImplementedError, match="Lower-drawer writes are disabled"):
+            await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
+        client.async_erd_request.assert_not_awaited()
+        ctrl._snapshot.assert_not_awaited()
+    asyncio.run(run())
+
+
 def test_preflight_refuses_remote_off_and_unknown_modifier():
     async def run():
-        ctrl, client, state = _controller(DishDrawer.LOWER)
+        ctrl, client, state = _controller(DishDrawer.UPPER)
         state[ctrl.setting_code.value] = "b00002"
         with pytest.raises(RuntimeError, match="preflight"):
             await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
@@ -108,7 +117,7 @@ def test_correlated_transport_runs_all_three_steps_without_network():
             get_erd_value=lambda code: "DDD195US",
             update_erd_values=lambda updates: updates,
         )
-        ctrl = DishDrawerController(appliance, DishDrawer.LOWER)
+        ctrl = DishDrawerController(appliance, DishDrawer.UPPER)
         state = {ctrl.setting_code.value: "b00082", ctrl.modifier_code.value: "04"}
         writes = []
 
