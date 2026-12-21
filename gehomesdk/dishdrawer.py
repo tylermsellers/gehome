@@ -20,14 +20,21 @@ class DishDrawer(Enum):
 class DishDrawerProgram(Enum):
     """Supported wash programs."""
 
+    # Encodings are based on @r888888888's DDD196US research:
+    # https://github.com/simbaja/ha_gehome/pull/544
     HEAVY = 0x02
     MEDIUM = 0x04
+    ECO = 0x0C
+    FAST = 0x12
+    DELICATE = 0x10
+    RINSE = 0x0E
 
 
 class DishDrawerModifier(Enum):
     """Supported wash modifiers."""
 
     NONE = 0x00
+    QUICK = 0x02
     EXTRA_DRY = 0x40
     SANITIZE = 0x04
 
@@ -77,12 +84,13 @@ class DishDrawerController:
                 setting = self._value(snapshot.get(self.setting_code.value.lower()), 6)
                 if not setting & 0x80:
                     raise DishDrawerRemoteDisabledError("Remote control is not enabled")
-                if self._value(snapshot.get(self.modifier_code.value.lower()), 2) & 0x02:
-                    raise ValueError("An unverified DishDrawer modifier is active")
+                self._validate_modifier(
+                    self._value(snapshot.get(self.modifier_code.value.lower()), 2)
+                )
                 stage = "program"
                 await self._set(self.setting_code, 0x1E, program.value)
                 stage = "modifier"
-                await self._set(self.modifier_code, 0x44, modifier.value, reject=0x02)
+                await self._set(self.modifier_code, 0x46, modifier.value)
                 stage = "delay"
                 await self._set(self.setting_code, 0x0F0000, delay_hours << 16)
             except (GeException, ValueError, TypeError, TimeoutError, ConnectionError) as err:
@@ -118,7 +126,12 @@ class DishDrawerController:
             raise ValueError("DishDrawer setting is missing or malformed")
         return int(raw, 16)
 
-    async def _set(self, code: ErdCode, mask: int, value: int, *, reject: int = 0) -> None:
+    @staticmethod
+    def _validate_modifier(value: int) -> None:
+        if value & 0x46 not in {modifier.value for modifier in DishDrawerModifier}:
+            raise ValueError("Unexpected combination of DishDrawer modifiers")
+
+    async def _set(self, code: ErdCode, mask: int, value: int) -> None:
         appliance = self.appliance
         snapshot = await self._snapshot()
         setting = self._value(snapshot.get(self.setting_code.value.lower()), 6)
@@ -127,8 +140,8 @@ class DishDrawerController:
         raw = snapshot.get(code.value.lower())
         width = 2 if code == self.modifier_code else 6
         current = self._value(raw, width)
-        if current & reject:
-            raise ValueError("An unverified DishDrawer modifier is active")
+        if code == self.modifier_code:
+            self._validate_modifier(current)
         target = (current & ~mask) | value
         if current == target:
             await self._publish(code, f"{current:0{width}x}")
