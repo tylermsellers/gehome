@@ -1,90 +1,136 @@
-"""Offline tests for scoped DishDrawer settings."""
+"""Offline tests for scoped, ordered DishDrawer settings."""
 
 import asyncio
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from gehomesdk import (
+    DishDrawer,
+    DishDrawerController,
     DishDrawerModifier,
     DishDrawerProgram,
-    DishDrawerUpperController,
-    ErdCode,
+    GeWebsocketClient,
 )
 
 
-def _controller(*snapshots: dict[str, str], model: str = "DDD195US"):
+def _controller(drawer: DishDrawer):
     client = SimpleNamespace(user_id="test", async_erd_request=AsyncMock(), async_event=AsyncMock())
     appliance = SimpleNamespace(
         mac_addr="001122334455",
         client=client,
-        get_erd_value=lambda code: model,
+        get_erd_value=lambda code: "DDD195US",
         update_erd_values=lambda updates: updates,
     )
-    controller = DishDrawerUpperController(appliance)
-    controller._snapshot = AsyncMock(side_effect=snapshots)
-    return controller, client
+    controller = DishDrawerController(appliance, drawer)
+    state = {
+        controller.setting_code.value: "b00082",
+        controller.modifier_code.value: "00",
+    }
+
+    async def snapshot():
+        return state.copy()
+
+    async def write(method, path, body):
+        state[body["erd"]] = body["value"]
+
+    controller._snapshot = AsyncMock(side_effect=snapshot)
+    client.async_erd_request.side_effect = write
+    return controller, client, state
 
 
-def test_program_write_preserves_other_bits_and_retries_stale_snapshot():
+@pytest.mark.parametrize("drawer", list(DishDrawer))
+def test_apply_writes_in_order_and_preserves_unrelated_bits(drawer):
     async def run():
-        code = ErdCode.DISHWASHER_UPPER_USER_SETTING.value
-        ctrl, client = _controller({code: "b00302"}, {code: "b00302"}, {code: "b00304"})
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr("gehomesdk.dishdrawer.asyncio.sleep", AsyncMock())
-            await ctrl.set_program(DishDrawerProgram.MEDIUM)
+        ctrl, client, state = _controller(drawer)
+        await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
+        calls = client.async_erd_request.await_args_list
+        assert [call.args[2]["erd"] for call in calls] == [
+            ctrl.setting_code.value, ctrl.modifier_code.value, ctrl.setting_code.value
+        ]
+        assert [call.args[2]["value"] for call in calls] == ["b00084", "40", "b10084"]
+        assert state[ctrl.setting_code.value] == "b10084"
+    asyncio.run(run())
+
+
+def test_preflight_refuses_remote_off_and_unknown_modifier():
+    async def run():
+        ctrl, client, state = _controller(DishDrawer.LOWER)
+        state[ctrl.setting_code.value] = "b00002"
+        with pytest.raises(RuntimeError, match="preflight"):
+            await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
+        client.async_erd_request.assert_not_awaited()
+        state[ctrl.setting_code.value] = "b00082"
+        state[ctrl.modifier_code.value] = "02"
+        with pytest.raises(RuntimeError, match="preflight"):
+            await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
+        client.async_erd_request.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_remote_turning_off_between_writes_stops_remaining_steps():
+    async def run():
+        ctrl, client, state = _controller(DishDrawer.UPPER)
+
+        async def write(method, path, body):
+            state[body["erd"]] = body["value"]
+            state[ctrl.setting_code.value] = "b00004"
+
+        client.async_erd_request.side_effect = write
+        with pytest.raises(RuntimeError, match="modifier.*partially applied"):
+            await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
         assert client.async_erd_request.await_count == 1
-        assert client.async_erd_request.await_args.args[2]["value"] == "b00304"
-        assert ctrl._snapshot.await_count == 3
-        assert client.async_event.await_count == 2
     asyncio.run(run())
 
 
-def test_modifier_unknown_bit_and_model_fail_without_writes():
+def test_invalid_selections_and_lost_write_never_retry():
     async def run():
-        code = ErdCode.DISHWASHER_UPPER_UNKNOWN_3222.value
-        ctrl, client = _controller({code: "02"})
-        with pytest.raises(ValueError, match="unverified"):
-            await ctrl.set_modifier(DishDrawerModifier.EXTRA_DRY)
+        ctrl, client, _ = _controller(DishDrawer.UPPER)
+        with pytest.raises(ValueError):
+            await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.NONE, 3)
         client.async_erd_request.assert_not_awaited()
-        ctrl, client = _controller(model="OTHER")
-        with pytest.raises(ValueError, match="model"):
-            await ctrl.set_delay_hours(1)
-        client.async_erd_request.assert_not_awaited()
-    asyncio.run(run())
-
-
-def test_timeout_and_malformed_snapshot_fail_closed():
-    async def run():
-        code = ErdCode.DISHWASHER_UPPER_USER_SETTING.value
-        ctrl, client = _controller({code: "junk"})
-        with pytest.raises(ValueError, match="malformed"):
-            await ctrl.set_delay_hours(1)
-        client.async_erd_request.assert_not_awaited()
-        ctrl, client = _controller(*([{code: "b00004"}] * 6))
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr("gehomesdk.dishdrawer.asyncio.sleep", AsyncMock())
-            with pytest.raises(TimeoutError, match="final state is unknown"):
-                await ctrl.set_delay_hours(1)
-        assert client.async_erd_request.await_count == 1
-    asyncio.run(run())
-
-
-def test_lost_write_response_reports_unknown_without_retry():
-    async def run():
-        code = ErdCode.DISHWASHER_UPPER_USER_SETTING.value
-        ctrl, client = _controller({code: "b00004"})
         client.async_erd_request.side_effect = TimeoutError()
-        with pytest.raises(TimeoutError, match="final state is unknown"):
-            await ctrl.set_delay_hours(1)
+        with pytest.raises(RuntimeError, match="program.*partially applied"):
+            await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.NONE, 1)
         assert client.async_erd_request.await_count == 1
-        assert ctrl._snapshot.await_count == 1
     asyncio.run(run())
 
 
-def test_unverified_values_not_mislabeled():
-    assert DishDrawerUpperController.program("000012") is None
-    assert DishDrawerUpperController.modifier("02") is None
-    assert DishDrawerUpperController.delay_hours("b10004") == 1
-    assert DishDrawerUpperController.delay_hours("invalid") is None
+def test_correlated_transport_runs_all_three_steps_without_network():
+    async def run():
+        client = GeWebsocketClient("test", "test")
+        client.credentials = {"userId": "test", "endpoint": "wss://example.com"}
+        appliance = SimpleNamespace(
+            mac_addr="001122334455",
+            client=client,
+            get_erd_value=lambda code: "DDD195US",
+            update_erd_values=lambda updates: updates,
+        )
+        ctrl = DishDrawerController(appliance, DishDrawer.LOWER)
+        state = {ctrl.setting_code.value: "b00082", ctrl.modifier_code.value: "04"}
+        writes = []
+
+        async def send(method, path, request_id, body):
+            response = {"kind": "websocket#api", "id": request_id, "success": True}
+            if method == "POST":
+                writes.append(body["erd"])
+                state[body["erd"]] = body["value"]
+                if len(writes) == 1:
+                    state[ctrl.modifier_code.value] = "00"
+            else:
+                response["body"] = {
+                    "kind": "appliance#erdList",
+                    "applianceId": appliance.mac_addr,
+                    "items": [{"erd": code, "value": value} for code, value in state.items()],
+                }
+            await client._process_message(json.dumps(response))
+
+        with patch.object(GeWebsocketClient, "available", new_callable=lambda: property(lambda self: True)), \
+                patch.object(client, "_send_api_request", side_effect=send):
+            await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.SANITIZE, 1)
+        assert writes == [ctrl.setting_code.value, ctrl.modifier_code.value, ctrl.setting_code.value]
+        assert state[ctrl.setting_code.value] == "b10084"
+        assert state[ctrl.modifier_code.value] == "04"
+    asyncio.run(run())

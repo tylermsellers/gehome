@@ -72,6 +72,19 @@ if __name__ == "__main__":
         print(appliance)
 ```
 
+## Experimental DDD195US DishDrawer controls
+
+`DishDrawerController` is constructed for one drawer and stages no values by
+itself. Its `apply` method requires a program, modifier and delay, checks Remote
+against a correlated cloud snapshot, and applies program, modifier and delay in
+that order. The three writes are not atomic; if any step fails, some settings
+may already have changed. Check the appliance before retrying. Cloud readback
+can lag and cannot prevent changes by another client between reads and writes.
+
+The upper Medium, Extra Dry and one-hour delay were tested on a DDD195US.
+Lower-drawer mappings are user-reported and have not been independently tested
+by this fork. No start command is sent, although applying a delay may arm it.
+
 ## Authentication
 
 The authentication process has a few steps.  First, for both the websocket and XMPP APIs, we use Oauth2 to authenticate

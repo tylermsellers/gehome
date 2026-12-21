@@ -8,9 +8,10 @@ from .erd import *
 from .exception import *
 from .ge_appliance import GeAppliance as GeAppliance
 from .dishdrawer import (
+    DishDrawer as DishDrawer,
+    DishDrawerController as DishDrawerController,
     DishDrawerModifier as DishDrawerModifier,
     DishDrawerProgram as DishDrawerProgram,
-    DishDrawerUpperController as DishDrawerUpperController,
 )
 from .redact import (
     REDACTED as REDACTED,
