@@ -3,7 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -12,18 +12,19 @@ from gehomesdk import (
     DishDrawerController,
     DishDrawerModifier,
     DishDrawerProgram,
+    ErdCode,
+    GeAppliance,
     GeWebsocketClient,
 )
 
 
 def _controller(drawer: DishDrawer):
     client = SimpleNamespace(user_id="test", async_erd_request=AsyncMock(), async_event=AsyncMock())
-    appliance = SimpleNamespace(
-        mac_addr="001122334455",
-        client=client,
-        get_erd_value=lambda code: "DDD195US",
-        update_erd_values=lambda updates: updates,
-    )
+    appliance = MagicMock(spec=GeAppliance)
+    appliance.mac_addr = "001122334455"
+    appliance.client = client
+    appliance.get_erd_value.side_effect = lambda code: "DDD195US"
+    appliance.update_erd_values.side_effect = lambda updates: updates
     controller = DishDrawerController(appliance, drawer)
     state = {
         controller.setting_code.value: "b00082",
@@ -54,19 +55,38 @@ def test_apply_writes_in_order_and_preserves_unrelated_bits():
     asyncio.run(run())
 
 
-def test_lower_drawer_never_sends_or_reads_before_verification():
+def test_lower_drawer_writes_only_lower_registers_in_order():
     async def run():
-        ctrl, client, _ = _controller(DishDrawer.LOWER)
-        with pytest.raises(NotImplementedError, match="Lower-drawer writes are disabled"):
-            await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
-        client.async_erd_request.assert_not_awaited()
-        ctrl._snapshot.assert_not_awaited()
+        ctrl, client, state = _controller(DishDrawer.LOWER)
+        state[ctrl.modifier_code.value] = "80"
+        await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
+        calls = client.async_erd_request.await_args_list
+        assert [call.args[2]["erd"] for call in calls] == [
+            ErdCode.DISHWASHER_USER_SETTING.value,
+            ErdCode.DISHWASHER_UNKNOWN_3086.value,
+            ErdCode.DISHWASHER_USER_SETTING.value,
+        ]
+        assert [call.args[2]["value"] for call in calls] == ["b00084", "c0", "b10084"]
+        assert state[ctrl.setting_code.value] == "b10084"
     asyncio.run(run())
 
 
-def test_preflight_refuses_remote_off_and_unknown_modifier():
+def test_lower_drawer_rejects_other_models_before_io():
     async def run():
-        ctrl, client, state = _controller(DishDrawer.UPPER)
+        ctrl, client, _ = _controller(DishDrawer.LOWER)
+        with patch.object(ctrl.appliance, "get_erd_value", return_value="DDD196US"), \
+                patch.object(ctrl, "_snapshot", new_callable=AsyncMock) as snapshot:
+            with pytest.raises(ValueError, match="model is not supported"):
+                await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
+            snapshot.assert_not_awaited()
+        client.async_erd_request.assert_not_awaited()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("drawer", [DishDrawer.UPPER, DishDrawer.LOWER])
+def test_preflight_refuses_remote_off_and_unknown_modifier(drawer):
+    async def run():
+        ctrl, client, state = _controller(drawer)
         state[ctrl.setting_code.value] = "b00002"
         with pytest.raises(RuntimeError, match="preflight"):
             await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, 1)
@@ -79,9 +99,10 @@ def test_preflight_refuses_remote_off_and_unknown_modifier():
     asyncio.run(run())
 
 
-def test_remote_turning_off_between_writes_stops_remaining_steps():
+@pytest.mark.parametrize("drawer", [DishDrawer.UPPER, DishDrawer.LOWER])
+def test_remote_turning_off_between_writes_stops_remaining_steps(drawer):
     async def run():
-        ctrl, client, state = _controller(DishDrawer.UPPER)
+        ctrl, client, state = _controller(drawer)
 
         async def write(method, path, body):
             state[body["erd"]] = body["value"]
@@ -111,12 +132,11 @@ def test_correlated_transport_runs_all_three_steps_without_network():
     async def run():
         client = GeWebsocketClient("test", "test")
         client.credentials = {"userId": "test", "endpoint": "wss://example.com"}
-        appliance = SimpleNamespace(
-            mac_addr="001122334455",
-            client=client,
-            get_erd_value=lambda code: "DDD195US",
-            update_erd_values=lambda updates: updates,
-        )
+        appliance = MagicMock(spec=GeAppliance)
+        appliance.mac_addr = "001122334455"
+        appliance.client = client
+        appliance.get_erd_value.side_effect = lambda code: "DDD195US"
+        appliance.update_erd_values.side_effect = lambda updates: updates
         ctrl = DishDrawerController(appliance, DishDrawer.UPPER)
         state = {ctrl.setting_code.value: "b00082", ctrl.modifier_code.value: "04"}
         writes = []

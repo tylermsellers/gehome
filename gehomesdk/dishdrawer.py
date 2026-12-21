@@ -62,10 +62,6 @@ class DishDrawerController:
         self, program: DishDrawerProgram, modifier: DishDrawerModifier, delay_hours: int
     ) -> None:
         """Set program, modifier, and delay; delay may arm the appliance."""
-        if self.drawer == DishDrawer.LOWER:
-            raise NotImplementedError(
-                "Lower-drawer writes are disabled until DDD195US mappings are independently verified"
-            )
         if not isinstance(program, DishDrawerProgram):
             raise TypeError("Unsupported DishDrawer program")
         if not isinstance(modifier, DishDrawerModifier):

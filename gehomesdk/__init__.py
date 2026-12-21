@@ -1,6 +1,6 @@
 """GE Home SDK"""
 
-__version__ = "2026.12.0+fp.1"
+__version__ = "2026.12.0+fp.2"
 
 
 from .clients import *
