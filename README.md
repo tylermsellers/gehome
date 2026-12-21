@@ -83,8 +83,10 @@ can lag and cannot prevent changes by another client between reads and writes.
 
 The upper Medium, Extra Dry and one-hour delay were tested on a DDD195US.
 Lower-drawer mappings are user-reported and have not been independently tested
-by this fork; lower-drawer writes are experimental. No start command is sent,
-although applying a delay may arm it.
+by this fork; lower-drawer writes are experimental. The user reports SmartHQ
+supports delays of up to 12 hours, but writes above one hour have not been
+independently tested by this fork. No start command is sent, although applying
+a delay may arm it.
 
 ## Authentication
 

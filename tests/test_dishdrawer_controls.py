@@ -84,6 +84,20 @@ def test_lower_drawer_rejects_other_models_before_io():
 
 
 @pytest.mark.parametrize("drawer", [DishDrawer.UPPER, DishDrawer.LOWER])
+@pytest.mark.parametrize("hours", range(13))
+def test_delay_encodes_all_supported_hours_without_changing_other_bits(drawer, hours):
+    async def run():
+        ctrl, client, state = _controller(drawer)
+        await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.EXTRA_DRY, hours)
+        assert state[ctrl.setting_code.value] == f"{0xb00084 | hours << 16:06x}"
+        if hours:
+            assert client.async_erd_request.await_args_list[-1].args[2]["erd"] == (
+                ctrl.setting_code.value
+            )
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("drawer", [DishDrawer.UPPER, DishDrawer.LOWER])
 def test_preflight_refuses_remote_off_and_unknown_modifier(drawer):
     async def run():
         ctrl, client, state = _controller(drawer)
@@ -118,8 +132,9 @@ def test_remote_turning_off_between_writes_stops_remaining_steps(drawer):
 def test_invalid_selections_and_lost_write_never_retry():
     async def run():
         ctrl, client, _ = _controller(DishDrawer.UPPER)
-        with pytest.raises(ValueError):
-            await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.NONE, 3)
+        for invalid in (-1, 13, True):
+            with pytest.raises(ValueError):
+                await ctrl.apply(DishDrawerProgram.MEDIUM, DishDrawerModifier.NONE, invalid)
         client.async_erd_request.assert_not_awaited()
         client.async_erd_request.side_effect = TimeoutError()
         with pytest.raises(RuntimeError, match="program.*partially applied"):

@@ -66,8 +66,8 @@ class DishDrawerController:
             raise TypeError("Unsupported DishDrawer program")
         if not isinstance(modifier, DishDrawerModifier):
             raise TypeError("Unsupported DishDrawer modifier")
-        if type(delay_hours) is not int or delay_hours not in (0, 1, 2):
-            raise ValueError("Only no delay, one hour, and two hours are supported")
+        if type(delay_hours) is not int or not 0 <= delay_hours <= 12:
+            raise ValueError("Only delays from zero to twelve hours are supported")
         async with self._lock:
             if self.appliance.get_erd_value(ErdCode.MODEL_NUMBER) != "DDD195US":
                 raise ValueError("DishDrawer model is not supported")
