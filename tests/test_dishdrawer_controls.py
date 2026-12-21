@@ -71,6 +71,18 @@ def test_timeout_and_malformed_snapshot_fail_closed():
     asyncio.run(run())
 
 
+def test_lost_write_response_reports_unknown_without_retry():
+    async def run():
+        code = ErdCode.DISHWASHER_UPPER_USER_SETTING.value
+        ctrl, client = _controller({code: "b00004"})
+        client.async_erd_request.side_effect = TimeoutError()
+        with pytest.raises(TimeoutError, match="final state is unknown"):
+            await ctrl.set_delay_hours(1)
+        assert client.async_erd_request.await_count == 1
+        assert ctrl._snapshot.await_count == 1
+    asyncio.run(run())
+
+
 def test_unverified_values_not_mislabeled():
     assert DishDrawerUpperController.program("000012") is None
     assert DishDrawerUpperController.modifier("02") is None

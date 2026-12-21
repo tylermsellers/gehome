@@ -6,6 +6,7 @@ from enum import Enum
 
 from .clients.const import EVENT_APPLIANCE_STATE_CHANGE, EVENT_APPLIANCE_UPDATE_RECEIVED
 from .erd import ErdCode, ErdCodeType
+from .exception import GeException
 from .ge_appliance import GeAppliance
 
 
@@ -136,8 +137,8 @@ class DishDrawerUpperController:
                             return
                     except ValueError:
                         pass
-            except (TimeoutError, ConnectionError) as err:
-                raise TimeoutError("DishDrawer write response was lost; its final state is unknown") from err
+            except (GeException, ValueError, TypeError, TimeoutError, ConnectionError) as err:
+                raise TimeoutError("DishDrawer write was not confirmed; its final state is unknown") from err
             raise TimeoutError("DishDrawer setting was not confirmed; its final state is unknown")
 
     async def _publish(self, code: ErdCode, raw: str) -> None:
